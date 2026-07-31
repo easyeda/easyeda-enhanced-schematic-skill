@@ -6,6 +6,8 @@
 
 <img width="640" height="360" alt="Image" src="https://github.com/user-attachments/assets/34e1d764-5601-4f6c-b6db-317775c9b86c" />
 
+[【立创开源硬件平台】EDA课程案例团队-AI远程调试器](https://oshwhub.com/course-examples/project_ddnrazxm)
+
 ## 前置要求
 
 - 支持 SKILL 的 AI Agent工具

@@ -1,0 +1,4 @@
+interface:
+  display_name: "嘉立创 EDA 原理图设计与审查"
+  short_description: "按功能分区和对齐元件，自动避让压字，核对阻容实线、网表与授权副本"
+  default_prompt: "使用 $easyeda-enhanced-schematic-skill 按我的任务范围优化原理图，优先清晰的信号流和整齐的重复通道，核对实际接线与网表，说明已验证和待复核的内容。"

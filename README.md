@@ -1,5 +1,7 @@
 # easyeda-enhanced-schematic-skill
 
+**简体中文** | [English](README_EN.md)
+
 这是一个原理图增强Skill，依赖于[easyeda-api-skill](https://github.com/easyeda/easyeda-api-skill)使用。
 
 ## 功能演示

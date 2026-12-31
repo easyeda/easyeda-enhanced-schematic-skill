@@ -1,321 +1,91 @@
 ---
-name: easyeda-schematic-net-fanout
-description: >-
-  EasyEDA Pro schematic component placement and net fanout workflow.
-  Place components from LCSC parts with proper spacing, then fan out all pins
-  to net flags (power/ground) or net ports (signals) with short connecting wires.
-  Use when building schematics in EasyEDA Pro via the bridge API.
+name: easyeda-enhanced-schematic-skill
+description: 在嘉立创 EDA 专业版或 EasyEDA Pro 中绘制、重排与检查原理图。用于在线库批量选型、按引脚表快速生成整页、A3/A4 功能分区、器件对齐、阻容接入、正交接线、网标避让、供电域和引脚复用检查、差分与总线核对、网表比对、离线预览及授权副本试绘。仅处理 PCB 布局布线时无需触发。
 license: MIT
-compatibility: Requires easyeda-api skill and running bridge server
 metadata:
-  version: "1.2.0"
+  version: "2.4.0"
 ---
 
-# EasyEDA Schematic Component Placement & Net Fanout
+# 原理图设计与审查
 
-## Overview
+先区分只读检查、离线排版、独立副本试绘和正式变更。根据用户已指定的任务与目标执行，同一授权范围内无需重复询问。无法确认电气关系时先保留疑点。
 
-This skill defines the proven workflow for placing components on an EasyEDA Pro
-schematic and fanning out all pins to net flags/ports. The result is a clean,
-non-overlapping layout where every pin has a visible net label connected by a
-short wire — ready for the user to route connections manually.
+## 独立设计新原理图
 
-## Workflow Steps
+新建单页时，这一节已给出完整调用方式。先批量查询在线库，再编一份设计字典。正常路径只读本节和简短的工具返回。出现具体异常才按需查参考文档或相关函数。无需先浏览脚本、库原文、坐标或网表。技能只读，产物都放独立工作目录。
 
-### Step 1: Batch-fetch device info by LCSC IDs
+### 选型和电路
 
-Use `lib_Device.getByLcscIds()` with `allowMultiMatch=true` to get all device
-UUIDs and libraryUuids in one call:
+1. 自行确定功能、供电边界与接口。用 `lcsc_search(queries, limit)` 合并查询不同型号，先取少量匹配项，准确编号可直接用 `lcsc_get(ids)`。批量获取选定物料的真实符号、引脚和封装，按实际型号核对额定值、极性、内部短接的端子和焊盘。已取得的器件自动保存在工作区的 `parts`，只补查缺项。复位与点动操作选常开瞬时按键，需保持状态时才选自锁或拨码开关。
+2. 核对主控电源、模拟域、复位、启动绑带、调试、时钟、保护和引脚复用。各电源脚就近分配旁路。滤波支路从负载的供电脚起画，滤波件接到上游电源，负载侧旁路电容与它并列挂在同一引脚。避免把磁珠串在旁路电容前而让芯片绕过滤波。核对晶体负载、稳压器的稳定条件和接口反向供电。保留未核电气条件。
+3. 区分仅取电和数据接口。若接 USB 数据线，确认角色、方向、上下拉、复用、保护与电压。全速设备先核对收发器是否集成上拉，未集成时在 D+ 接 1.5 kΩ 到合适的 3.3 V 域，按供电方式考虑受控接入。仅受电的无控制器 Type-C 母座给两个 CC 各自独立下拉。沿 VBUS 追到保险丝、磁珠和零欧跳线后，汇总输入电容，核对插入浪涌和反向供电。正反插的同名数据触点分别汇合，异名数据线彼此隔离。图注只写与实际电路一致的事实。不能为消除提示删掉既定功能。
+4. 组织短网名和功能模块，使用真实位号和额定值。空脚用 `"-"`。避免分散去耦、孤立阻容、机械套用模板或为了排版删减元件。相同功能路径保持一致方向和层次。
 
-```javascript
-const lcscIds = ["C9900163599", "C9900012665", "C6186", ...];
-const results = await eda.lib_Device.getByLcscIds(lcscIds, undefined, true);
-// Each result has: uuid, libraryUuid, name, footprintName, etc.
-```
+### 一次编译整图
 
-**Important:** `otherProperty` keys are in English (e.g. "Supplier Part",
-"Manufacturer"). Do NOT use Chinese keys — they will throw "is not defined".
+工具模式下仅需编写设计字典，按下列结构代入自己的器件。工作区里保存同一份设计便于复查。
 
-### Step 2: Place components with spacing
-
-**Schematic coordinate unit = 0.01 inch (10mil).** Grid step of 10 = 100mil.
-
-#### Module-Box Layout (recommended for multi-block designs)
-
-When the design has distinct functional blocks (e.g. USB/Power, MCU, Display,
-Storage, Buttons), draw colored module rectangles FIRST, then place components
-inside their respective boxes. This produces a readable, professional schematic.
-
-**Module rectangle API:**
-```javascript
-// create(topLeftX, topLeftY, width, height, cornerRadius, rotation, color, fillColor, lineWidth, lineType, fillStyle)
-// - color: border color string e.g. "#0066CC"
-// - fillColor: "none" for transparent, null for default, or hex color
-// - lineWidth: 1-10
-await eda.sch_PrimitiveRectangle.create(x, topY, w, h, 10, 0, "#0066CC", "none", 2, null, null);
-```
-
-**Module text label API:**
-```javascript
-// create(x, y, content, rotation, textColor, fontName, fontSize, bold, italic, underLine, alignMode)
-// alignMode: use NUMERIC value, NOT enum name (see pitfall below)
-//   1=LEFT_TOP, 2=LEFT_MIDDLE, 4=CENTER_TOP, 5=CENTER, 6=CENTER_BOTTOM, 8=RIGHT_MIDDLE
-await eda.sch_PrimitiveText.create(centerX, topY - 15, "USB & 电源", 0, "#0066CC", null, 16, true, false, false, 4);
-```
-
-**Grid layout example (5 modules in a 3x2 grid):**
-```
-Row 1 (top,    topY~1450):  USB&Power(x=50,w=620) | ESP32(x=750,w=700) | LCD(x=1550,w=520)
-Row 2 (bottom, topY~700):   Button&UART(x=50,w=620) | (empty)            | TF Card(x=1550,w=520)
-```
-- Give each module enough interior space for all its components plus net flag fanout room (~100 units margin inside edges).
-- ESP32 module needs the largest box (700x900+) — it has 41 pins fanning out on both sides.
-- Place module label text 15 units below the top edge (inside the box, Y decreasing).
-
-#### Component placement inside modules
-
-```javascript
-const placements = [
-  // {designator, device_key, x, y, rotation}
-  // Place each component at a coordinate INSIDE its module box
-];
-
-for (const p of placements) {
-    const comp = {libraryUuid: p.libUuid, uuid: p.uuid};
-    const created = await eda.sch_PrimitiveComponent.create(comp, p.x, p.y, "", p.rot, false, true, true);
-    const asyncComp = created.toAsync();
-    asyncComp.setState_Designator(p.des);
-    await asyncComp.done();
-}
-```
-
-**Spacing guidelines (in schematic units = 10mil each):**
-- Small ICs (SOT-23, SOT-23-6): 200+ X gap, 250+ Y gap between rows
-- Medium ICs (SOT-223, SMA): 250+ X gap
-- Large components (ESP32 module, LCD): 350-400+ X gap, 350+ Y gap
-- Buttons: 200+ X gap
-- Always place large components (ESP32, LCD) on their own row or in their own module box
-- Passive components (R/C, 2-pin): 100+ X gap is sufficient; they are small
-- When using module boxes, ensure components + their fanout flags stay inside the box — add ~100 units margin from box edges
-
-### Step 3: Get all pin positions
-
-```javascript
-const pins = await eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(compPrimitiveId);
-// Each pin has: getState_PinNumber(), getState_PinName(), getState_X(), getState_Y(), getState_Rotation()
-```
-
-Pin rotation indicates direction:
-- 0 = pin points right (endpoint is to the right of component body)
-- 180 = pin points left
-- 270 = pin points up
-- 90 = pin points down
-
-### Step 4: Define net assignments
-
-Create a mapping `{designator}:{pinNumber} -> netName` based on the circuit design.
-Classify each net:
-- **Power nets** (3V3, 5V, VBUS, etc.) → use `createNetFlag("Power", ...)`
-- **Ground net** (GND) → use `createNetFlag("Ground", ...)`
-- **Signal nets** (everything else) → use `createNetPort("BI", ...)`
-- **NC** (no connect) → skip
-
-### Step 5: Create net flags/ports + connecting wires
-
-For each pin, place a net flag/port **10 units away** from the pin endpoint,
-in the direction the pin points. Then connect with a short wire.
-
-```javascript
-for (const e of entries) {
-    let flagPrim;
-    if (e.flagType === "power") {
-        flagPrim = await eda.sch_PrimitiveComponent.createNetFlag("Power", e.net, e.fx, e.fy, e.flagRot, false);
-    } else if (e.flagType === "ground") {
-        flagPrim = await eda.sch_PrimitiveComponent.createNetFlag("Ground", e.net, e.fx, e.fy, e.flagRot, false);
-    } else {
-        flagPrim = await eda.sch_PrimitiveComponent.createNetPort("BI", e.net, e.fx, e.fy, e.flagRot, false);
-    }
-    // Wire: [pinX, pinY, flagX, flagY]
-    const wire = await eda.sch_PrimitiveWire.create([e.pinX, e.pinY, e.fx, e.fy], e.net);
-}
-```
-
-**Flag placement offset calculation:**
-```
-rot=0   → flag at (pinX+10, pinY),     flagRot=0,   wire=[pinX,pinY, pinX+10,pinY]
-rot=180 → flag at (pinX-10, pinY),     flagRot=180, wire=[pinX,pinY, pinX-10,pinY]
-rot=270 → flag at (pinX, pinY-10),     flagRot=270, wire=[pinX,pinY, pinX,pinY-10]
-rot=90  → flag at (pinX, pinY+10),     flagRot=90,  wire=[pinX,pinY, pinX,pinY+10]
-```
-
-### Step 6: Execute via bridge — avoid shell escaping
-
-When sending large payloads (99+ operations) via curl, **write the JSON payload
-to a temp file** and use `curl -d @file` to avoid bash quoting issues:
+- `job` 包含 `title`、`rails`（电源网名列表）、`blocks`（功能块列表）和 `links`（支路列表）。可选 `subtitle`、`note`、`returns`（默认只含 GND）。幅面自动适配。
+- 每块含不带序号的 `title`、`parts` 和可选的简短 `note`、每排列数 `columns`。根器件行是 `[位号, C编号, 显示值, 脚表]`，可追加旋转角。脚表用脚号到网名的字典，脚号恰为 1 到 N 时可用按脚号升序的空格分隔字符串。先把晶体、按键、指示灯、接口和芯片作为根。复位阻容接按键的信号脚，限流电阻接灯脚，晶体负载分别接晶体两脚。稳压器有等电位输出端时选更便于整齐引出的一侧。
+- 两脚阻容只写入 `links`，每行形如 `["位号.脚号", [支路位号, C编号, 显示值, 远端网名, 近端脚号]]`。近端默认脚号 1，继承起点网络。并联则另写一行重复起点，串联则在同一行继续追加器件行。保留真实极性。每件只定义一次。地、NC 不作起点。
 
 ```python
-import json, subprocess
-payload = json.dumps({"code": js_code})
-with open("payload.json", "w") as f:
-    f.write(payload)
-result = subprocess.run(
-    ["curl", "-s", "--max-time", "120", "-X", "POST",
-     "http://localhost:49620/execute",
-     "-H", "Content-Type: application/json",
-     "-d", "@payload.json"],
-    capture_output=True, text=True, timeout=180
-)
+import sys, json
+sys.path.insert(0, "/skill/scripts")
+from pin_sheet import build
+job = dict(title=title, subtitle=subtitle, rails=rails, blocks=blocks, links=links, autoGroup=True)
+with open("design.json", "x", encoding="utf8") as f:
+    json.dump(job, f, ensure_ascii=False)
+print(build(job, "board.json"))
 ```
 
-## Coordinate System (CRITICAL)
+先读编译摘要，再导出。涉及全速设备外接上拉的阻断项必须核实真实物料与连接，不能改图注代替接线。集中处理单端网 `onePinNets`、过长支路 `routeReview` 和接口提醒 `interfaceReview`。独立新图启用 `autoGroup` 后，脚本会尝试将拥挤的按键、指示灯、接口保护和滤波支路换到同网合适的引脚旁，逐脚核对网络不变。若检查已通过，直接导出，无需再枚举排版方案。仍有超距时只处理所报节点。改变功能块次序、页幅或列数不会缩短根器件内部支路。若指定了实线路径则关闭此项。修订时直接读设计字典，只改变化的行，用新文件名重编。
 
-**EasyEDA schematic Y-axis increases UPWARD** (first quadrant orientation).
+### 原生核对与交付
 
-- `sch_PrimitiveRectangle.create(topLeftX, topLeftY, width, height)`: `topLeftY` is the **TOP** boundary (larger Y value), `height` extends **DOWNWARD** (Y decreases). To draw a box with visual top-left at (30, 30) and size 540x360, use `topLeftX=30, topLeftY=390, width=540, height=360`.
-- `sch_PrimitiveComponent.create(x, y, ...)`: larger `y` = higher on screen.
-- `sch_PrimitiveText.create(x, y, ...)`: same, larger `y` = higher.
+用 `eda_export(path="board.json")` 原样导入。一次 `eda_observe()` 回读当前页。以本版返回的目录名替换下方变量。
 
-Getting this wrong causes module boxes to appear in the wrong quadrant (mirrored vertically). When placing module rectangles around components, compute `topLeftY = visualTopY + height`.
-
-## Key Pitfalls
-
-1. **Y-axis goes UP** - rectangle topLeftY is the top edge (large Y), height extends downward. Getting this wrong puts boxes in the wrong quadrant.
-2. **Never inline JSON in bash -d '...' for large payloads** - Chinese characters
-   or nested quotes break bash parsing. Always use `@file`.
-3. **Always use `await`** on all EDA API methods - they return Promises.
-4. **Set designator via async pattern**: `created.toAsync()` -> `setState_Designator()` -> `await done()`.
-5. **`otherProperty` keys are English strings** - never use Chinese property names.
-6. **EP (exposed pad) / mechanical pins** on USB-C etc. - skip if not in net assignment.
-7. **Pin rotation determines flag direction** - placing flag in wrong direction
-   causes visual overlap with component body.
-8. **Batch all flag+wire creations in one execute call** - much faster than
-   individual curl calls. 127 flags + 127 wires (254 operations) complete in ~38 seconds.
-9. **Component BBOX overlap** - always check component sizes before placing. Large
-   components (ESP32, LCD, TF card) need 350+ X gap. Resistors/capacitors near
-   large components must be offset enough to avoid BBOX collision.
-10. **`ESCH_PrimitiveTextAlignMode` enum is NOT available as a global** in the
-    bridge execution context. Passing `ESCH_PrimitiveTextAlignMode.CENTER_TOP`
-    throws "is not defined". Use the **numeric value** directly: `1`=LEFT_TOP,
-    `2`=LEFT_MIDDLE, `4`=CENTER_TOP, `5`=CENTER, `6`=CENTER_BOTTOM, `8`=RIGHT_MIDDLE.
-    NOTE: this contradicts the `easyeda-api` skill's blanket rule "always use enum
-    members" - for SCH text alignment, the enum is simply not injected into the
-    execution context. Use numeric values.
-11. **Schematic `getAll()` returns net flags and net ports as components with
-    `designator: null`** - there is no `isNetFlag`/`isNetPort` boolean property.
-    To count real components, filter `getState_Designator() != null`. A 30-component design
-    with 127-pin fanout yields 157 total component objects (30 real + 127 flags/ports).
-12. **Module boxes must accommodate fanout** - pins fan out 10+ units beyond each
-    component edge. Size module rectangles with ~100 units interior margin so
-    net flags/ports and wires stay inside the box. ESP32 (41 pins) needs the
-    largest box (700x900+ schematic units).
-13. **`fillColor: "none"`** makes rectangle backgrounds transparent (no fill).
-    Use `"none"` explicitly - `null` gives the default fill which may obscure
-    components placed behind the rectangle.
-14. **Wire objects expose `.line` property, NOT `getState_Coordinates()`** -
-    `w.line` returns `[x1, y1, x2, y2]` directly. `getState_Coordinates()`
-    throws an error on wire objects. Use `w.line` and `w.net` to read wire
-    geometry and net name.
-15. **Deleting a component does NOT auto-delete its net flags or wires** -
-    you must manually locate and delete the associated net flags/ports (via
-    `sch_PrimitiveComponent.delete`) and wires (via `sch_PrimitiveWire.delete`).
-    Orphaned net labels remain on the canvas otherwise.
-16. **Tactile button same-pole pins must share a net** - on TS-1187A and similar
-    4-pin buttons, pin1=pin2 (A=B) are the same pole, pin3=pin4 (C=D) are the
-    same pole. NEVER assign different nets to same-pole pins. Typical wiring:
-    pin1+pin2 -> signal (BOOT/EN), pin3+pin4 -> GND. Assigning pin1=BOOT and
-    pin2=GND is a hard error - they are internally shorted.
-17. **`execute_code` on Windows writes temp files to `tempfile.gettempdir()`**,
-    NOT `/tmp/`. The Linux-style `/tmp/` path does not exist on Windows. Always
-    use `os.path.join(tempfile.gettempdir(), "filename")` for temp payloads.
-
-## Modifying an Existing Schematic
-
-When the user asks to modify an already-placed schematic (change net
-assignments, add/remove components, fix wiring), you must locate and delete
-the old net flags/ports and wires BEFORE creating new ones.
-
-### Reading wire positions
-
-Wire objects returned by `sch_PrimitiveWire.getAll()` expose their coordinates
-via the `.line` property (NOT `getState_Coordinates()`, which does not exist):
-
-```javascript
-const wires = await eda.sch_PrimitiveWire.getAll();
-// Each wire: { primitiveId, line: [x1, y1, x2, y2], net: "GND", ... }
+```python
+import sys
+sys.path.insert(0, "/skill/scripts")
+from pin_verify import verify
+print(verify("board.intent.json", export_directory))
 ```
 
-### Reading component positions
+`verify` 一次核对原生器件、焊盘、逐脚网络、NC、位号、阻容接线和文字间距。`evidence` 列出料号数、电源脚统计及线到文字的最小间距和要求，无需再翻脚本或整份快照。`clean` 只覆盖图面与接线核对，另查 `interfaceReview` 和器件条件。
 
-Component objects expose position via `getState_X()`, `getState_Y()`,
-`getState_Rotation()`, `getState_Designator()`, `getState_Net()`:
+用 `view_preview()` 看一次全图，复核分区、供电、引脚密集区、极性和图注。原尺寸裁切不能增加细节。仅对尚不清楚的具体位置补看局部，相邻疑点一次检查。先核对图注与电路，再集中修订，已通过且未变化的图无需反复导出。交付工程目录、原生预览、主要结果和待核项。独立草稿不能代替生产确认。
 
-```javascript
-const comps = await eda.sch_PrimitiveComponent.getAll();
-// Net flags/ports have designator === null (no isNetFlag boolean)
-// Use position + net to identify which flag belongs to which pin
-```
+桌面 CLI 用户、工具兼容性和特殊接线见 `references/pin-layout.md`。只有桌面命令行时，使用 `scripts/pin_cli.py` 批量查库和生成独立工程。已有图纸、正式变更、多子件和不适用的拓扑按下文处理。
 
-### Locate-and-delete workflow
+## 工作约定
 
-1. Get all components and wires with their positions
-2. Filter by coordinate proximity to the target component's pin locations
-   (net flags are 10 units away from pin endpoints, wires connect the two)
-3. Delete the old net flags/ports via `sch_PrimitiveComponent.delete(pids)`
-4. Delete the old wires via `sch_PrimitiveWire.delete(pids)`
-5. Delete the component itself if removing it: `sch_PrimitiveComponent.delete(pid)`
-6. Create new components, net flags, and wires as needed
+- 技能目录保持只读。计划、工程文件、快照、预览、检查结果和授权记录全部放在独立工作目录。只保留完成当前任务所需的内容，不把项目内容写回技能。
+- 独立设计时按用户授权选择并核对器件和网络。正式变更遵守已确认的方案范围。学习版式时只提炼分区、疏密、对齐与层级。不得沿用其他工程的器件、标题、接线、尺寸表或签署信息。
+- 默认只交付用户需要的图纸和简明结论。说明已完成的范围、实际检查结果、影响和未核项。不要附加文献清单、地址、逐条采集记录、完整脚表或调试日志。
+- 在技能目录调用 Python 脚本时使用 `python -B`。工作目录用 `$Work` 表示，所有输出路径须为新文件。只有本地 PDF 检查涉及 PyMuPDF。原生操作需要已连接且版本匹配的专业版客户端。
 
-```javascript
-// Example: find all net flags/ports near a specific area
-const toDelete = comps.filter(c => {
-  const x = c.getState_X(), y = c.getState_Y();
-  const des = c.getState_Designator();
-  return !des && x >= minX && x <= maxX && y >= minY && y <= maxY;
-});
-// Then delete by primitiveId
-```
+## 按任务选择步骤
 
-**Pitfall:** When deleting components, their associated net flags and wires are
-NOT automatically deleted - you must delete them separately. Always clean up
-both the component AND its fanout (flags + wires) to avoid orphaned net labels.
+只读需要的章节。操作说明位于 `references` 目录，执行程序位于 `scripts` 目录。
 
-## Verification
+|任务|操作说明|入口|
+|---|---|---|
+|独立生成单页新板|`pin-layout.md`|`pin_sheet.py`、`pin_verify.py`、`pin_cli.py`|
+|连接客户端、锁定唯一图页|`workflow.md`|`cli_snapshot.py`|
+|检查已有页面，无完整方案|`acceptance.md`、`qa.md`|`preflight.py --observe`|
+|选型、更改电路、核算与授权|`selection.md`|`design_review.py`|
+|板级接口与复用核对|`board-guidelines.md`、`board-checklist.md`|`board_review.py`|
+|生成图框、统一页面风格|`visual-guides.md`|`frame.py --plan`|
+|改善排版、快速预览、解决压字|`layout.md`|`safe_draw.py`、多页 `plan_batch.py`|
+|阻容实线、分叉与端口|`wiring.md`|`rc_review.py`、`fanout_plan.py`|
+|试绘、回读、保存与重开检查|`workflow.md`、`acceptance.md`|`stage_copy.py`、`snapshot_diff.py`|
 
-After fanout, verify with:
-```javascript
-const comps = await eda.sch_PrimitiveComponent.getAll();
-const wires = await eda.sch_PrimitiveWire.getAll();
-const rects = await eda.sch_PrimitiveRectangle.getAll();
-const texts = await eda.sch_PrimitiveText.getAll();
+## 常规绘制顺序
 
-// comps includes real components + net flags + net ports
-// Net flags/ports have designator === null (no isNetFlag boolean)
-// Wire objects have .line property: [x1, y1, x2, y2]
-const realComps = comps.filter(c => {
-  try { return c.getState_Designator() != null; } catch(e) { return false; }
-});
-
-return {
-  realComponents: realComps.length,
-  totalComponentObjects: comps.length,  // real + flags + ports
-  wires: wires.length,
-  rectangles: rects.length,
-  texts: texts.length,
-  designators: realComps.map(c => {
-    try { return c.getState_Designator(); } catch(e) { return "?"; }
-  }).sort()
-};
-```
-
-Expected breakdown (example: 30-component ESP32-S3 design):
-- Real components: 30 (match placement count)
-- Total component objects: 157 (30 real + 127 net flags/ports)
-- Wires: 127 (one per non-NC pin)
-- Rectangles: 5 module boxes + any border decorations
-- Texts: 5 module labels
-
-## Reference Example
-
-See `references/esp32-s3-debugger-example.md` for a complete worked example:
-30 components, 5 module boxes, 127-pin net fanout, including the full net
-assignment table for an ESP32-S3 wireless debugger design.
+1. 核对目标、设计版本、功能边界和授权范围。正式绘图前查清选型、供电、脚位与封装，逐项验证最坏工况。用户只要求看效果时限定于独立试验，不视为电气设计确认。
+2. 从输入、处理到输出安排阅读顺序。先排模块、标题和主器件，按引脚位置给阻容、引出线、位号和数值留空间。优先对齐重复通道，地符号成列。拥挤时先扩区或分组。
+3. 按目标页的实测几何整页试排。默认 `balanced`，需要首个可用解时用 `fast`，比较多种位置时用 `quality`。优先短直、少折、水平网标。用 `--preview` 看整页与密集区域，用 `--diagnose` 查失败阶段。
+4. 逐件核对阻容的 `ic`、`pin`、`terminal` 和串联路径 `via`。同区实线接至明确的非地、非 NC 引脚。不要用同名标签、公共地、相贴的脚或对顶线头代替实体连接。无法表达的电路转人工复核。
+5. 只在已授权的独立、单页、未接线副本上运行整页试绘。移动后重新测量。先接线并核对实际端点，再加电源、地、端口和网标。共享主干只画一次，分支精确拆段。中断后先确认实际改动。
+6. 执行预检、原生网表、DRC、整页与局部看图检查。获准保存后另行重开、重采并比较。清楚区分离线预览、已试绘、已保存和重开通过。未做的步骤明确标注。
